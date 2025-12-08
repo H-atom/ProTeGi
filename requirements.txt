@@ -1,0 +1,10 @@
+python-liquid>=2.1.0
+tqdm
+numpy
+requests
+pandas
+scikit-learn
+datasets
+matplotlib>=3.5.0
+openpyxl>=3.0.0
+
