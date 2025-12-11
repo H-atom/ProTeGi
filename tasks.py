@@ -77,17 +77,35 @@ class EthosBinaryTask(BinaryClassificationTask):
     categories = ['No', 'Yes']
 
     def get_train_examples(self):
-        df = pd.read_csv(self.data_dir + '/ethos_ishate_binary_shuf.csv', sep=';', header=None)
-        df = df[(df[1] <= 0) | (df[1] >= 0.7)]
-        exs = df.reset_index().to_dict('records')
-        exs = [{'id': x['index'], 'text': x[0], 'label': 1 if x[1] > 0.4 else 0} for x in exs[200:]]
+        exs = []
+        train_file = self.data_dir + '/train.jsonl'
+        try:
+            # 尝试从 JSONL 文件读取（新格式）
+            for i, row in enumerate(open(train_file)):
+                row = json.loads(row.strip())
+                exs.append({'id': f'train-{i}', 'label': row['label'], 'text': row['text']})
+        except FileNotFoundError:
+            # 如果 JSONL 文件不存在，回退到旧的 CSV 格式
+            df = pd.read_csv(self.data_dir + '/ethos_ishate_binary_shuf.csv', sep=';', header=None)
+            df = df[(df[1] <= 0) | (df[1] >= 0.7)]
+            exs = df.reset_index().to_dict('records')
+            exs = [{'id': x['index'], 'text': x[0], 'label': 1 if x[1] > 0.4 else 0} for x in exs[200:]]
         return exs
     
     def get_test_examples(self):
-        df = pd.read_csv(self.data_dir + '/ethos_ishate_binary_shuf.csv', sep=';', header=None)
-        df = df[(df[1] <= 0) | (df[1] >= 0.7)]
-        exs = df.reset_index().to_dict('records')
-        exs = [{'id': x['index'], 'text': x[0], 'label': 1 if x[1] > 0.4 else 0} for x in exs[:200]]
+        exs = []
+        test_file = self.data_dir + '/test.jsonl'
+        try:
+            # 尝试从 JSONL 文件读取（新格式）
+            for i, row in enumerate(open(test_file)):
+                row = json.loads(row.strip())
+                exs.append({'id': f'test-{i}', 'label': row['label'], 'text': row['text']})
+        except FileNotFoundError:
+            # 如果 JSONL 文件不存在，回退到旧的 CSV 格式
+            df = pd.read_csv(self.data_dir + '/ethos_ishate_binary_shuf.csv', sep=';', header=None)
+            df = df[(df[1] <= 0) | (df[1] >= 0.7)]
+            exs = df.reset_index().to_dict('records')
+            exs = [{'id': x['index'], 'text': x[0], 'label': 1 if x[1] > 0.4 else 0} for x in exs[:200]]
         return exs
 
 

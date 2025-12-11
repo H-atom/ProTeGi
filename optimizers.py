@@ -154,34 +154,52 @@ class ProTeGi(PromptOptimizer):
 
             # generate synonyms
             mc_sampled_task_sections = []
+            synonym_source_map = {}  # 记录同义词的来源section，用于继承梯度信息
             if self.opt['mc_samples_per_step'] > 0:
                 for sect in tqdm(new_task_sections + [task_section], desc='mc samples'):
                     mc_sects = self.generate_synonyms(
                         sect, n=self.opt['mc_samples_per_step'])
                     mc_sampled_task_sections += mc_sects
+                    # 记录每个同义词的来源section
+                    for mc_sect in mc_sects:
+                        synonym_source_map[mc_sect] = sect
 
             # combine
             new_sections = new_task_sections + mc_sampled_task_sections
             new_sections = list(set(new_sections)) # dedup
             
-            # 创建梯度信息映射
+            # 记录哪些section是同义词生成的（mc samples）
+            mc_sections_set = set(mc_sampled_task_sections)
+            
+            # 创建梯度信息映射（包括直接应用梯度的section）
             gradient_map = {sect: grad for sect, grad in gradient_info}
+            
+            # 扩展梯度映射：同义词继承其来源section的梯度
+            for synonym_sect, source_sect in synonym_source_map.items():
+                if source_sect in gradient_map:
+                    # 如果同义词的来源section有梯度，同义词也继承这个梯度
+                    gradient_map[synonym_sect] = gradient_map[source_sect]
             
             tmp_new_prompts = []
             for tmp in new_sections:
                 new_prompt = prompt.replace(task_section, tmp)
                 tmp_new_prompts.append(new_prompt)
-                # 记录元信息：原始prompt和梯度
+                # 判断是否是同义词生成的（mc sample）
+                is_mc = tmp in mc_sections_set
+                # 记录元信息：原始prompt、梯度和是否是同义词
                 if tmp in gradient_map:
                     prompt_metadata[new_prompt] = {
                         'ori_prompt': prompt,
-                        'gradient': gradient_map[tmp]
+                        'gradient': gradient_map[tmp],
+                        'is_mc': is_mc
                     }
                 else:
-                    # 同义词生成，没有梯度
+                    # 既不是梯度生成的，也不是基于梯度section的同义词
+                    # 这种情况应该很少，主要是对原始task_section生成的同义词
                     prompt_metadata[new_prompt] = {
                         'ori_prompt': prompt,
-                        'gradient': ''  # 同义词没有梯度
+                        'gradient': '',  # 没有梯度
+                        'is_mc': is_mc
                     }
             
             # filter a little
@@ -199,29 +217,53 @@ class ProTeGi(PromptOptimizer):
                     error_scores = self.bf_eval(tmp_new_prompts, error_exs, task, gpt4, self.scorer, max_threads=self.max_threads)
                     selected_indices = np.argsort(error_scores)[-self.opt['max_expansion_factor']:]
                     tmp_new_prompts = [tmp_new_prompts[i] for i in selected_indices]
-                    # 更新元信息，只保留选中的
-                    selected_metadata = {tmp_new_prompts[i]: prompt_metadata[tmp_new_prompts[i]] 
-                                       for i in range(len(tmp_new_prompts)) if tmp_new_prompts[i] in prompt_metadata}
-                    prompt_metadata.update(selected_metadata)
+                    # 保留选中prompt的metadata（确保所有选中的prompt都有metadata）
+                    selected_metadata = {}
+                    for p in tmp_new_prompts:
+                        if p in prompt_metadata:
+                            selected_metadata[p] = prompt_metadata[p]
+                        else:
+                            # 如果metadata丢失，创建默认的（这种情况不应该发生，但为了安全）
+                            selected_metadata[p] = {
+                                'ori_prompt': prompt,
+                                'gradient': '',
+                                'is_mc': False  # 默认不是同义词
+                            }
+                    # 只更新选中prompt的metadata，保留其他prompt的metadata
+                    for p, meta in selected_metadata.items():
+                        prompt_metadata[p] = meta
                 else:
                     tmp_new_prompts = random.sample(tmp_new_prompts, 
                         k=self.opt['max_expansion_factor'])
-                    # 更新元信息，只保留选中的
-                    selected_metadata = {p: prompt_metadata[p] for p in tmp_new_prompts if p in prompt_metadata}
-                    prompt_metadata.update(selected_metadata)
+                    # 保留选中prompt的metadata（确保所有选中的prompt都有metadata）
+                    selected_metadata = {}
+                    for p in tmp_new_prompts:
+                        if p in prompt_metadata:
+                            selected_metadata[p] = prompt_metadata[p]
+                        else:
+                            # 如果metadata丢失，创建默认的（这种情况不应该发生，但为了安全）
+                            selected_metadata[p] = {
+                                'ori_prompt': prompt,
+                                'gradient': '',
+                                'is_mc': False  # 默认不是同义词
+                            }
+                    # 只更新选中prompt的metadata，保留其他prompt的metadata
+                    for p, meta in selected_metadata.items():
+                        prompt_metadata[p] = meta
 
             new_prompts += tmp_new_prompts
 
-        # 添加原始prompts，它们的元信息是空梯度
+        # 添加原始prompts，它们的元信息是空梯度，不是同义词
         for orig_prompt in prompts:
             if orig_prompt not in prompt_metadata:
                 prompt_metadata[orig_prompt] = {
                     'ori_prompt': orig_prompt,  # 原始prompt就是它自己
-                    'gradient': ''  # 原始prompt没有梯度
+                    'gradient': '',  # 原始prompt没有梯度
+                    'is_mc': False  # 原始prompt不是同义词生成的
                 }
         
         new_prompts += prompts # add originals
-        # 去重时保留元信息
+        # 去重时保留元信息（确保所有prompt都有metadata）
         seen = set()
         deduped_prompts = []
         deduped_metadata = {}
@@ -231,6 +273,22 @@ class ProTeGi(PromptOptimizer):
                 deduped_prompts.append(p)
                 if p in prompt_metadata:
                     deduped_metadata[p] = prompt_metadata[p]
+                else:
+                    # 如果metadata丢失，尝试从原始prompt推断（这种情况不应该发生，但为了安全）
+                    # 如果p在原始prompts中，它是原始prompt，没有梯度
+                    if p in prompts:
+                        deduped_metadata[p] = {
+                            'ori_prompt': p,
+                            'gradient': '',
+                            'is_mc': False  # 原始prompt不是同义词
+                        }
+                    else:
+                        # 无法推断，使用空梯度（这种情况不应该发生）
+                        deduped_metadata[p] = {
+                            'ori_prompt': p,
+                            'gradient': '',
+                            'is_mc': False  # 默认不是同义词
+                        }
 
         return deduped_prompts, deduped_metadata
 
